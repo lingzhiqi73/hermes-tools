@@ -1,0 +1,8 @@
+name: constraints
+version: 0.3.1
+description: "约束层：每轮注入 L0 全文 + 按权重抽出的 L1 索引，让 agent 在重犯前看见已否定的结论。"
+author: "local"
+provides_hooks:
+  - pre_llm_call
+  - transform_llm_output
+  - pre_tool_call
