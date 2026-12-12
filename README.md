@@ -54,6 +54,16 @@ cp -r hermes-tools/projects/constraints <你的 Hermes>/projects/
 - `projects/constraints/DESIGN.md` — 设计依据与被排除的方案
 - `projects/constraints/store/README.md` — 内容填在哪里
 
+## receipt（回执）
+
+让没有证据的结论显形：脚本自己执行命令、自己算哈希、自己记账，agent 只提供 claim 和参数。
+判定只比结构化字段，输出五态。见 `receipt/README.md`。
+
+## compaction（压缩回查）
+
+压缩不删原文，只丢「摘要 → 消息」这条指针。这里把它补回去：
+摘要末尾标出覆盖范围（时间 + 时间戳），脚本按 id / message_uid / 时间区间 / 关键词逐层回查。见 `compaction/README.md`。
+
 ## 许可
 
 MIT
