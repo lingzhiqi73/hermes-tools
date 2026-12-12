@@ -70,6 +70,15 @@ state.db 里一条逻辑消息可能有多份物理副本（`message_uid` 相同
 · 关键词检索是 LIKE 全表扫，会话几十万条时会慢
 ```
 
-## 源码改动
+## 源码改动（要自己动手）
 
-`agent/context_compressor.py` 的四处改动写在 `docs/compaction-span.md`。
+`agent/context_compressor.py` 的四处改动写在 `docs/compaction-span.md`，参照 hermes-agent 0.22.2。
+
+仓库**不提供一键补丁**：
+
+- 不放整份 `context_compressor.py`——它会跟你本地版本冲突，覆盖即毁
+- 不做自动 patch 脚本——版本不匹配时正则容易改到错位置，那种破坏发生在宿主的源码树上
+
+照 `docs/compaction-span.md` 里的函数名手动改，四处都必要，少一处链条就断。
+
+`recall_compacted.py` 本身不依赖这四处改动，可以先用；没有标注时你得自己知道要查哪段时间。
