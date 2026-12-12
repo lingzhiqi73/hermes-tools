@@ -42,6 +42,11 @@ def judge(rec: dict) -> tuple[str, list]:
     ev = rec.get("evidence") or []
     objs = rec.get("objects") or []
     reasons = []
+    # 先看对象里有没有明确标记缺失的：这比"无证据"更准确
+    for o in objs:
+        if o.get("type") == "file" and o.get("missing"):
+            return "unresolvable", [f"记账时文件就不存在 {o.get('path')}"]
+
     if not ev:
         return "unverified", ["无证据"]
 
@@ -116,11 +121,35 @@ def done_ids() -> set:
     return s
 
 
+def check_chain(path: Path) -> tuple[bool, str]:
+    """校验哈希链：每条记录的 prev 必须等于上一条原文的 sha256。"""
+    if not path.exists():
+        return True, "无账本"
+    prev = "0" * 64
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except Exception:
+            return False, f"第 {n} 行不是合法 JSON（被改动或写入中断）"
+        if rec.get("prev") != prev:
+            return False, f"第 {n} 行断链：prev={str(rec.get('prev'))[:12]}… 期望 {prev[:12]}…"
+        prev = hashlib.sha256(line.encode("utf-8")).hexdigest()
+    return True, f"{n} 行链完整"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--stats", action="store_true")
+    ap.add_argument("--chain", action="store_true", help="只校验哈希链")
     a = ap.parse_args()
+
+    if a.chain:
+        ok, msg = check_chain(LEDGER)
+        print(("链完整: " if ok else "断链: ") + msg)
+        return 0 if ok else 1
 
     claims = load_claims()
     if a.stats:

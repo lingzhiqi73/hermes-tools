@@ -43,14 +43,19 @@ HOME = Path(os.environ.get("HERMES_HOME") or Path(__file__).resolve().parents[1]
 DATA = data_dir()
 DATA.mkdir(parents=True, exist_ok=True)
 LEDGER = DATA / "receipts.jsonl"
-SECRET = re.compile(
+# 脱敏：不枚举密钥格式（永远漏），改成「高熵串默认掩码」+ 白名单保护路径/哈希/版本号。
+_KEEP = re.compile(r"(\S*[\\/]\S*|[0-9a-f]{32,64}|\b\d+(\.\d+){2,}\b)")
+_SECRET = re.compile(
     r"(sk-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{12,}"
-    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
+    r"|xox[baprs]-[A-Za-z0-9\-]{10,}|AIza[0-9A-Za-z_\-]{30,}|hf_[A-Za-z0-9]{20,}"
+    r"|nvapi-[A-Za-z0-9_\-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
 )
+_HIGH_ENTROPY = re.compile(r"[A-Za-z0-9+/=_\-]{32,}")
 
 
 def _redact(s: str) -> str:
-    return SECRET.sub("[REDACTED]", s)
+    s = _SECRET.sub("[REDACTED]", s)
+    return _HIGH_ENTROPY.sub(lambda m: m.group(0) if _KEEP.match(m.group(0)) else "[REDACTED]", s)
 
 
 def _md5(p: Path) -> str:
@@ -109,6 +114,24 @@ def run_cmd(cmd: str, timeout: int = 300) -> dict:
     }
 
 
+
+def _detect_session() -> str:
+    """从 state.db 取最近活动的会话号；取不到退回环境变量。"""
+    import sqlite3, os
+    env = os.environ.get("HERMES_SESSION_ID", "")
+    try:
+        home = os.environ.get("HERMES_HOME") or os.path.expanduser("~/AppData/Local/hermes")
+        db = os.path.join(home, "state.db")
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        row = con.execute("SELECT id FROM sessions ORDER BY last_activity_at DESC LIMIT 1").fetchone()
+        con.close()
+        if row and row[0]:
+            return row[0]
+    except Exception:
+        pass
+    return env or "-"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--claim", required=True, help="一句话结论（仅展示，核对不比它）")
@@ -136,14 +159,32 @@ def main() -> int:
     if a.expect_exit is not None:
         objs.append({"type": "metric", "name": "exit_code", "value": a.expect_exit})
 
+    # 轮转 + 哈希链：超过 10MB 滚动，最多留 5 份；首条 prev 指向上一个文件末条
+    MAX_BYTES, KEEP = 10 * 1024 * 1024, 5
+    if LEDGER.exists() and LEDGER.stat().st_size > MAX_BYTES:
+        for i in range(KEEP - 1, 0, -1):
+            src = LEDGER.with_suffix(f".jsonl.{i}")
+            if src.exists():
+                src.replace(LEDGER.with_suffix(f".jsonl.{i+1}"))
+        LEDGER.replace(LEDGER.with_suffix(".jsonl.1"))
+
+    prev_hash = "0" * 64
+    if LEDGER.exists() and LEDGER.stat().st_size:
+        with LEDGER.open("rb") as fh:
+            fh.seek(max(0, LEDGER.stat().st_size - 65536))
+            tail = fh.read().decode("utf-8", "ignore").strip().splitlines()
+        if tail:
+            prev_hash = hashlib.sha256(tail[-1].encode("utf-8")).hexdigest()
+
     rec = {
         "id": uuid.uuid4().hex[:16],
+        "prev": prev_hash,
         "kind": "claim",
         "protocol": "1.1",
         "ts_utc": int(time.time() * 1000),
         "ts_iso": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "session": a.session or os.environ.get("HERMES_SESSION_ID", "-"),
-        "claim": a.claim,
+        "session": a.session or _detect_session(),
+        "claim": _redact(a.claim),
         "objects": objs,
         "expect": {} if a.expect_exit is None else {"exit_code": a.expect_exit},
         "evidence": ev,
