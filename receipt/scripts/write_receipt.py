@@ -72,6 +72,7 @@ def _locked(path: Path, mode: str):
     try:
         if os.name == "nt":
             import msvcrt
+            f.seek(0)      # 锁在 offset 0：_unlocked 也是 seek(0) 解锁；不 seek 的话锁在 EOF，两次打开 EOF 不同就锁不到同一字节
             msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
         else:
             import fcntl
@@ -161,38 +162,49 @@ def main() -> int:
 
     # 轮转 + 哈希链：超过 10MB 滚动，最多留 5 份；首条 prev 指向上一个文件末条
     MAX_BYTES, KEEP = 10 * 1024 * 1024, 5
+    rotate_from = None
     if LEDGER.exists() and LEDGER.stat().st_size > MAX_BYTES:
         for i in range(KEEP - 1, 0, -1):
             src = LEDGER.with_suffix(f".jsonl.{i}")
             if src.exists():
                 src.replace(LEDGER.with_suffix(f".jsonl.{i+1}"))
-        LEDGER.replace(LEDGER.with_suffix(".jsonl.1"))
+        rotated = LEDGER.with_suffix(".jsonl.1")
+        LEDGER.replace(rotated)
+        rotate_from = rotated   # 轮转后新账本尚不存在：首条 prev 要接这一份的末条（旧实现接成了 64 个 0）
 
-    prev_hash = "0" * 64
-    if LEDGER.exists() and LEDGER.stat().st_size:
-        with LEDGER.open("rb") as fh:
-            fh.seek(max(0, LEDGER.stat().st_size - 65536))
-            tail = fh.read().decode("utf-8", "ignore").strip().splitlines()
-        if tail:
-            prev_hash = hashlib.sha256(tail[-1].encode("utf-8")).hexdigest()
-
-    rec = {
-        "id": uuid.uuid4().hex[:16],
-        "prev": prev_hash,
-        "kind": "claim",
-        "protocol": "1.1",
-        "ts_utc": int(time.time() * 1000),
-        "ts_iso": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "session": a.session or _detect_session(),
-        "claim": _redact(a.claim),
-        "objects": objs,
-        "expect": {} if a.expect_exit is None else {"exit_code": a.expect_exit},
-        "evidence": ev,
-        "status": "unverified",
-    }
-    f = _locked(LEDGER, "a")
-    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    _unlocked(f)
+    # 锁内算 prev + 写：锁外算的话两个并发写会读到同一条 tail → 同一个 prev → 链分叉
+    f = _locked(LEDGER, "a+")
+    try:
+        size = f.seek(0, os.SEEK_END)
+        if size:
+            f.seek(max(0, size - 65536))
+            tail = f.read().strip().splitlines()
+            prev_hash = hashlib.sha256(tail[-1].encode("utf-8")).hexdigest() if tail else "0" * 64
+        elif rotate_from is not None and rotate_from.exists() and rotate_from.stat().st_size:
+            with rotate_from.open("rb") as fh:
+                fh.seek(max(0, rotate_from.stat().st_size - 65536))
+                tail = fh.read().decode("utf-8", "ignore").strip().splitlines()
+            prev_hash = hashlib.sha256(tail[-1].encode("utf-8")).hexdigest() if tail else "0" * 64
+        else:
+            prev_hash = "0" * 64
+        rec = {
+            "id": uuid.uuid4().hex[:16],
+            "prev": prev_hash,
+            "kind": "claim",
+            "protocol": "1.1",
+            "ts_utc": int(time.time() * 1000),
+            "ts_iso": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "session": a.session or _detect_session(),
+            "claim": _redact(a.claim),
+            "objects": objs,
+            "expect": {} if a.expect_exit is None else {"exit_code": a.expect_exit},
+            "evidence": ev,
+            "status": "unverified",
+        }
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        f.flush()
+    finally:
+        _unlocked(f)
     print(f"OK {rec['id']}  objects={len(objs)} evidence={len(ev)} → {LEDGER.name}")
     return 0
 

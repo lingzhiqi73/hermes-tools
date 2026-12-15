@@ -58,11 +58,24 @@ TOOLS = [
 
 
 def _append(kind: str, extra: dict) -> dict:
+    # prev 必须接上一条原文的 sha256 —— MCP 这条路以前直接 append，没有 prev 字段，
+    # 走一次 MCP 账本就断链（verify --chain 报 prev=None）。2026-12-15 补。
     rec = {"id": uuid.uuid4().hex[:16], "kind": kind, "protocol": "1.1",
            "ts_utc": int(time.time() * 1000), "session": SESSION, **extra}
-    f = wr._locked(wr.LEDGER, "a")
+    # 用 "a+" 同一句柄读末行：Windows 下再开一个 rb 句柄会被锁住的句柄拒掉（PermissionError）
+    f = wr._locked(wr.LEDGER, "a+")
     try:
+        try:
+            import hashlib as _hl
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - 65536))
+            tail = f.read().strip().splitlines()
+            rec["prev"] = _hl.sha256(tail[-1].encode("utf-8")).hexdigest() if tail else "0" * 64
+        except Exception:
+            rec["prev"] = "0" * 64
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        f.flush()
     finally:
         wr._unlocked(f)
     return rec
@@ -89,7 +102,7 @@ def tool_write(a: dict) -> str:
     if exp is not None:
         objs.append({"type": "metric", "name": "exit_code", "value": exp})
     rec = _append("claim", {
-        "claim": claim, "objects": objs,
+        "claim": wr._redact(claim), "objects": objs,
         "expect": {} if exp is None else {"exit_code": exp},
         "evidence": ev, "status": "unverified",
     })

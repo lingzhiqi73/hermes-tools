@@ -121,6 +121,7 @@ def main():
         con.close()
         return
 
+    keep_all = False
     if a.uid:
         rows = con.execute(
             f"SELECT {COLS} FROM messages WHERE session_id=? AND message_uid LIKE ? ESCAPE '\\' "
@@ -144,12 +145,13 @@ def main():
                 f"SELECT {COLS} FROM messages WHERE session_id=? AND id BETWEEN ? AND ? ORDER BY id",
                 (a.session, lo, hi_v)).fetchall()
             label = f"id {lo}-{hi_v if hi is not None else '末尾'}"
+            keep_all = (a.lo is not None or a.hi is not None)  # 按 id 区间查：保留全部副本（README 的说法）
     if a.grep:
         rows = [r for r in rows if a.grep in (r[4] or "")]
     con.close()
 
     raw = len(rows)
-    rows = dedupe(rows)
+    rows = rows if keep_all else dedupe(rows)
     extra = f"，另有 {raw - len(rows)} 行副本" if raw > len(rows) else ""
     print(f"命中 {len(rows)} 条{extra}（session={a.session} {label}{' grep=' + a.grep if a.grep else ''}）")
     show(rows, a.limit, a.chars)

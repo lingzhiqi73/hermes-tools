@@ -93,19 +93,19 @@ def judge(rec: dict) -> tuple[str, list]:
 
 
 def load_claims() -> list:
-    if not LEDGER.exists():
-        return []
+    """所有账本段（.5 … .1 → 当前）里的 claim。只读当前文件会让轮转前的 claim 永远不被判定。"""
     out = []
-    for line in LEDGER.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            r = json.loads(line)
-        except Exception:
-            continue
-        if r.get("kind") == "claim":
-            out.append(r)
+    for seg in _ledger_segments(LEDGER):
+        for line in seg.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+            except Exception:
+                continue
+            if r.get("kind") == "claim":
+                out.append(r)
     return out
 
 
@@ -121,22 +121,46 @@ def done_ids() -> set:
     return s
 
 
+def _ledger_segments(path: Path) -> list[Path]:
+    """轮转文件按旧→新排列：.5 … .1 → 当前账本。"""
+    segs = []
+    for i in (5, 4, 3, 2, 1):
+        p = path.with_suffix(f".jsonl.{i}")
+        if p.exists():
+            segs.append(p)
+    if path.exists():
+        segs.append(path)
+    return segs
+
+
 def check_chain(path: Path) -> tuple[bool, str]:
-    """校验哈希链：每条记录的 prev 必须等于上一条原文的 sha256。"""
-    if not path.exists():
+    """校验哈希链：每条记录的 prev 必须等于上一条原文的 sha256。
+
+    轮转：.5 → … → .1 → 当前账本 连成一条链，新文件首条 prev 必须是上个文件末条的 sha256。
+    （旧实现只读当前文件，轮转后首条 prev=64 个 0 也照样报「链完整」。）
+    """
+    segs = _ledger_segments(path)
+    if not segs:
         return True, "无账本"
-    prev = "0" * 64
-    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.strip():
-            continue
-        try:
-            rec = json.loads(line)
-        except Exception:
-            return False, f"第 {n} 行不是合法 JSON（被改动或写入中断）"
-        if rec.get("prev") != prev:
-            return False, f"第 {n} 行断链：prev={str(rec.get('prev'))[:12]}… 期望 {prev[:12]}…"
-        prev = hashlib.sha256(line.encode("utf-8")).hexdigest()
-    return True, f"{n} 行链完整"
+    prev = None
+    total = 0
+    for si, seg in enumerate(segs):
+        for j, line in enumerate(seg.read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except Exception:
+                return False, f"{seg.name} 第 {j} 行不是合法 JSON（被改动或写入中断）"
+            if prev is None:
+                # 单段账本（没轮转过）：首条必须是 0*64（沿用原约定）
+                if si == 0 and len(segs) == 1 and rec.get("prev") != "0" * 64:
+                    return False, f"{seg.name} 第 1 行断链：prev={str(rec.get('prev'))[:12]}… 期望 {'0'*12}…"
+            elif rec.get("prev") != prev:
+                return False, f"{seg.name} 第 {j} 行断链：prev={str(rec.get('prev'))[:12]}… 期望 {prev[:12]}…"
+            prev = hashlib.sha256(line.encode("utf-8")).hexdigest()
+            total += 1
+    return True, f"{total} 行链完整（{len(segs)} 段）"
 
 
 def main() -> int:
